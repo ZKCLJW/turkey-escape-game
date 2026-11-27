@@ -1,0 +1,6 @@
+[
+  { "file": "1-title.jpg", "path": "title screen", "viewport": { "width": 1280, "height": 720 } },
+  { "file": "2-play.jpg", "path": "a run just started: turkey, hay bale, corn, full HUD", "viewport": { "width": 1280, "height": 720 } },
+  { "file": "3-chase.jpg", "path": "mid-run: the turkey jumps an oven under a corn arc, one heart lost", "viewport": { "width": 1280, "height": 720 } },
+  { "file": "4-end.jpg", "path": "caught end screen with the run's stats and restart", "viewport": { "width": 1280, "height": 720 } }
+]
