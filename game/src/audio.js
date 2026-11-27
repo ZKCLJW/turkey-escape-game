@@ -44,7 +44,14 @@ function tone(f0, f1, dur, type, vol, when = 0) {
 export const sfx = {
   jump() { tone(300, 660, 0.16, "square", 0.05); },
   flap() { tone(500, 900, 0.12, "square", 0.04); },
-  corn() { tone(880, 880, 0.07, "sine", 0.09); tone(1318, 1318, 0.1, "sine", 0.09, 0.07); },
+  corn(streak = 0) {
+    // The pickup blip climbs a semitone per streak step, so a long chain sounds like a run up a scale.
+    const base = 880 * Math.pow(1.059, Math.min(streak, 10));
+    tone(base, base, 0.07, "sine", 0.09);
+    tone(base * 1.5, base * 1.5, 0.1, "sine", 0.09, 0.07);
+  },
+  nearMiss() { tone(1400, 300, 0.13, "sine", 0.06); },
+  milestone() { tone(523, 523, 0.1, "triangle", 0.09); tone(784, 784, 0.16, "triangle", 0.09, 0.09); },
   hit() { tone(220, 60, 0.28, "sawtooth", 0.12); },
   caught() {
     tone(392, 392, 0.16, "triangle", 0.1);

@@ -1,7 +1,10 @@
 // Gobble Run — The Great Turkey Escape.
 // A one-button-and-duck runner: you are the turkey, it is the day before Thanksgiving, and the farmer
-// is right behind you with a fork. Jump the ovens, hay bales and fences, duck the flying carving
-// knives, grab corn to keep your legs (and your lead), and reach the Freedom Forest gate at 450 m.
+// is right behind you with a fork. Jump the ovens, hay bales, fences and haystack towers, duck the
+// flying carving knives, and reach the Freedom Forest gate at 450 m. The run keeps speeding up,
+// obstacles start arriving in pairs, and every 100 m the farmer surges. Corn is worth more in a
+// streak (eat several in a row for ×2 and ×3), and clearing an obstacle by a whisker pays a
+// CLOSE! bonus — so the bravest line is also the best-paid one.
 //
 //   Space / ↑ / W or click — jump, again in mid-air to flap (double jump)
 //   ↓ / S (hold) — duck under knives, or dive faster when airborne
@@ -10,7 +13,7 @@
 // The world is plain canvas and code-drawn sprites (draw.js) with synthesized sound (audio.js):
 // no images, no audio files, no network.
 
-import { GROUND, H, W, background, corn as drawCorn, farmer, fence, gate, hay, knife, oven, turkey } from "./draw.js";
+import { GROUND, H, W, background, corn as drawCorn, farmer, fence, gate, hay, haystack, knife, oven, turkey } from "./draw.js";
 import { isMuted, sfx, toggleMute } from "./audio.js";
 
 const GOAL_M = 450; // metres to the Freedom Forest gate
@@ -53,8 +56,17 @@ function reset(seed) {
   S.hearts = 3;
   S.gap = 300; // pixels between the farmer and the turkey
   S.corn = 0;
+  S.streak = 0; // corn eaten since the last bump — the multiplier climbs with it
+  S.bestStreak = 0;
+  S.nearMiss = 0; // obstacles cleared by a whisker
   S.dodged = 0;
   S.score = 0;
+  S.popups = []; // floating score text {x, y, text, color, born}
+  S.parts = []; // dust and corn-sparkle particles {x, y, vx, vy, born, life, color, r}
+  S.banner = null; // milestone banner {text, sub, until}
+  S.milestone = 0; // how many 100 m marks have been celebrated (and surged at)
+  S.surge = 0; // seconds of extra farmer speed left after a milestone
+  S.dust = 0; // seconds until the next running-dust puff
   S.invuln = 0; // seconds of grace after a hit
   S.slow = 0; // seconds of stumble after a hit
   S.items = []; // obstacles {wx, kind, passed, hit}
@@ -68,16 +80,14 @@ const OBSTACLES = {
   oven: { w: 60, h: 56, draw: oven },
   hay: { w: 60, h: 34, draw: hay },
   fence: { w: 56, h: 40, draw: fence },
+  stack: { w: 58, h: 78, draw: haystack }, // the tall one: a committed jump, or jump + flap
   knife: { w: 66, h: 14, flyY: GROUND - 58, draw: null }, // drawn specially below
 };
 
-function spawn() {
+// Corn placement for one obstacle: an arc over a jumpable obstacle, a low row after a knife,
+// or now and then a low row on open ground.
+function placeCorn(kind, wx) {
   const rng = S.rng;
-  const roll = rng();
-  const kind = roll < 0.30 ? "oven" : roll < 0.55 ? "hay" : roll < 0.78 ? "fence" : "knife";
-  const wx = S.nextSpawn;
-  S.items.push({ wx, kind, passed: false, hit: false });
-  // Sometimes a corn arc over a jumpable obstacle, or a low row after a knife.
   if (kind !== "knife" && rng() < 0.55) {
     const mid = wx + OBSTACLES[kind].w / 2;
     for (let i = -1; i <= 1; i++) {
@@ -88,8 +98,51 @@ function spawn() {
   } else if (rng() < 0.3) {
     for (let i = 0; i < 3; i++) S.pickups.push({ wx: wx + 150 + i * 38, y: GROUND - 34, taken: false });
   }
-  const tight = Math.min(120, S.scroll / PX_PER_M * 0.25);
-  S.nextSpawn = wx + OBSTACLES[kind].w + 330 - tight + rng() * 230;
+}
+
+function spawn() {
+  const rng = S.rng;
+  const distM = S.scroll / PX_PER_M;
+  const roll = rng();
+  // The mix hardens as the run goes on: haystacks join after 60 m, and pairs after 110 m.
+  const kind = roll < 0.27 ? "oven"
+    : roll < 0.50 ? "hay"
+    : roll < 0.68 ? "fence"
+    : roll < 0.80 && distM > 60 ? "stack"
+    : "knife";
+  const wx = S.nextSpawn;
+  S.items.push({ wx, kind, passed: false, hit: false });
+  placeCorn(kind, wx);
+  let advance = OBSTACLES[kind].w;
+  // A pair: a second jumpable obstacle close behind the first — land in the gap and go again,
+  // or flap straight over both.
+  if (kind !== "knife" && distM > 110 && rng() < 0.34) {
+    const kind2 = ["oven", "hay", "fence"][Math.floor(rng() * 3)];
+    const wx2 = wx + OBSTACLES[kind].w + 240 + rng() * 70;
+    S.items.push({ wx: wx2, kind: kind2, passed: false, hit: false });
+    placeCorn(kind2, wx2);
+    advance = wx2 + OBSTACLES[kind2].w - wx;
+  }
+  // The breathing room between obstacles shrinks the further the run gets.
+  const tight = Math.min(200, distM * 0.55);
+  S.nextSpawn = wx + advance + 380 - tight + rng() * 240;
+}
+
+// The corn multiplier a streak is worth right now: ×1, then ×2 from 3, ×3 from 6.
+function streakMult() {
+  return S.streak >= 6 ? 3 : S.streak >= 3 ? 2 : 1;
+}
+
+// Floating score text at a screen position, and a little burst of corn-gold sparkles.
+function popup(x, y, text, color) {
+  S.popups.push({ x, y, text, color, born: t });
+}
+function burst(x, y) {
+  for (let i = 0; i < 7; i++) {
+    const a = S.rng() * Math.PI * 2;
+    const sp = 40 + S.rng() * 90;
+    S.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40, born: t, life: 0.45, color: "#f5c542", r: 2.5 });
+  }
 }
 
 function turkeyBox() {
@@ -102,10 +155,22 @@ function hit() {
   if (S.invuln > 0) return;
   S.hearts -= 1;
   S.gap -= 85;
+  S.streak = 0; // a bump breaks the corn streak
   S.invuln = 1.1;
   S.slow = 0.8;
+  popup(TURKEY_X + 6, S.y - 92, "OUCH!", "#c1272d");
   sfx.hit();
   if (S.hearts <= 0) return endRun("caught");
+}
+
+// The letter the run earns: an escape is graded on score, a capture on how far the turkey got.
+function grade() {
+  if (overKind === "escaped") {
+    // Calibrated on autopilot escapes: a clean full run with a long corn streak lands near 5,500.
+    return S.score >= 5200 ? "S" : S.score >= 4400 ? "A" : S.score >= 3400 ? "B" : S.score >= 2400 ? "C" : "D";
+  }
+  const d = S.scroll / PX_PER_M;
+  return d >= 380 ? "A" : d >= 300 ? "B" : d >= 200 ? "C" : d >= 100 ? "D" : "E";
 }
 
 function endRun(kind) {
@@ -115,8 +180,8 @@ function endRun(kind) {
   best = Math.max(best, Math.floor(S.score));
   if (kind === "caught") sfx.caught(); else sfx.escaped();
   status.textContent = kind === "caught"
-    ? `Caught! Score ${Math.floor(S.score)}, distance ${Math.floor(S.scroll / PX_PER_M)} metres. Press Enter to run again.`
-    : `Escaped to the Freedom Forest! Score ${Math.floor(S.score)}. Press Enter to run again.`;
+    ? `Caught! Score ${Math.floor(S.score)}, distance ${Math.floor(S.scroll / PX_PER_M)} metres, grade ${grade()}. Press Enter to run again.`
+    : `Escaped to the Freedom Forest! Score ${Math.floor(S.score)}, grade ${grade()}. Press Enter to run again.`;
 }
 
 function startRun() {
@@ -126,25 +191,58 @@ function startRun() {
   status.textContent = "Running! Space to jump, down arrow to duck.";
 }
 
+const MILESTONES = [100, 200, 300, 400];
+
 function step(dt) {
   t += dt;
   if (screen !== "play") return;
-  const distM = S.scroll / PX_PER_M;
-  S.speed = 270 + Math.min(160, distM * 0.36);
+  // The run keeps speeding up: a gentle 270 px/s at the barn door, 480 px/s near the gate.
+  S.speed = 270 + Math.min(210, (S.scroll / PX_PER_M) * 0.5);
   const speedMul = S.slow > 0 ? 0.55 : 1;
   S.scroll += S.speed * speedMul * dt;
   S.slow = Math.max(0, S.slow - dt);
   S.invuln = Math.max(0, S.invuln - dt);
+  const distM = S.scroll / PX_PER_M;
 
-  // Turkey vertical physics.
+  // Every 100 m is a little ceremony: a banner, a fanfare — and the farmer surges for 3 seconds.
+  if (S.milestone < MILESTONES.length && distM >= MILESTONES[S.milestone]) {
+    const m = MILESTONES[S.milestone];
+    S.milestone += 1;
+    S.surge = 3;
+    S.banner = {
+      text: `${m} m!`,
+      sub: m === 400 ? "The gate is in sight — don't look back!" : "The farmer surges — keep moving!",
+      until: t + 1.6,
+    };
+    sfx.milestone();
+  }
+  S.surge = Math.max(0, S.surge - dt);
+
+  // Turkey vertical physics, with a puff of dust on landing.
+  const wasAir = S.y < GROUND;
   if (S.y < GROUND || S.vy < 0) {
     S.vy += GRAVITY * (S.duckHeld ? 2.6 : 1) * dt;
     S.y += S.vy * dt;
-    if (S.y >= GROUND) { S.y = GROUND; S.vy = 0; S.jumps = 0; }
+    if (S.y >= GROUND) {
+      S.y = GROUND; S.vy = 0; S.jumps = 0;
+      if (wasAir) {
+        for (let i = 0; i < 4; i++) {
+          S.parts.push({ x: TURKEY_X - 14 + i * 9, y: GROUND - 2, vx: -30 - S.rng() * 50, vy: -16 - S.rng() * 26, born: t, life: 0.35, color: "rgba(160,125,70,0.8)", r: 3 });
+        }
+      }
+    }
+  }
+  // Running dust kicked up behind the turkey.
+  if (S.y >= GROUND) {
+    S.dust -= dt;
+    if (S.dust <= 0) {
+      S.dust = 0.09;
+      S.parts.push({ x: TURKEY_X - 24, y: GROUND - 2, vx: -60 - S.rng() * 40, vy: -20 - S.rng() * 30, born: t, life: 0.4, color: "rgba(160,125,70,0.7)", r: 3 });
+    }
   }
 
-  // The farmer always closes in; corn and clean dodges buy the lead back.
-  S.gap -= 5.5 * dt;
+  // The farmer always closes in — faster while he surges; corn and clean dodges buy the lead back.
+  S.gap -= (S.surge > 0 ? 10 : 5.5) * dt;
   if (S.gap < 46) return endRun("caught");
 
   // Spawning ahead of the view.
@@ -165,13 +263,26 @@ function step(dt) {
       l = it.wx; r = it.wx + o.w; top = GROUND - o.h; bot = GROUND;
     }
     const myL = turkeyWX - 22, myR = turkeyWX + 28;
+    const overlap = myR > l && myL < r;
+    if (overlap && !(box.bot > top && box.top < bot)) {
+      // Alongside the turkey without touching it: remember the smallest vertical gap — skimming
+      // over a fence or ducking under a knife is what the CLOSE! bonus is paid on.
+      const gapV = box.bot <= top ? top - box.bot : box.top - bot;
+      it.minClear = Math.min(it.minClear ?? Infinity, gapV);
+    }
     if (!it.passed && r < myL) {
       it.passed = true;
       S.dodged += 1;
       S.score += 10;
       S.gap = Math.min(330, S.gap + 5);
+      if (it.minClear !== undefined && it.minClear < 34) {
+        S.nearMiss += 1;
+        S.score += 15;
+        popup(TURKEY_X + 10, S.y - 96, "CLOSE! +15", "#c1272d");
+        sfx.nearMiss();
+      }
     }
-    if (myR > l && myL < r && box.bot > top && box.top < bot) {
+    if (overlap && box.bot > top && box.top < bot) {
       it.hit = true;
       hit();
       if (screen !== "play") return;
@@ -179,7 +290,7 @@ function step(dt) {
   }
   S.items = S.items.filter((it) => it.wx - S.scroll > -160);
 
-  // Corn pickups.
+  // Corn pickups: each one extends the streak, and the streak sets the price.
   for (const p of S.pickups) {
     if (p.taken) continue;
     const dx = p.wx - turkeyWX;
@@ -187,12 +298,21 @@ function step(dt) {
     if (Math.abs(dx) < 40 && Math.abs(dy) < 44) {
       p.taken = true;
       S.corn += 1;
-      S.score += 25;
+      S.streak += 1;
+      S.bestStreak = Math.max(S.bestStreak, S.streak);
+      const pts = 25 * streakMult();
+      S.score += pts;
       S.gap = Math.min(330, S.gap + 22);
-      sfx.corn();
+      popup(p.wx - S.scroll, p.y - 28, streakMult() > 1 ? `+${pts} ×${streakMult()}` : `+${pts}`, "#a8740a");
+      burst(p.wx - S.scroll, p.y);
+      sfx.corn(S.streak);
     }
   }
   S.pickups = S.pickups.filter((p) => !p.taken && p.wx - S.scroll > -80);
+
+  // Retire spent popups and particles.
+  S.popups = S.popups.filter((p) => t - p.born < 0.9);
+  S.parts = S.parts.filter((p) => t - p.born < p.life);
 
   S.score += (S.speed * speedMul * dt / PX_PER_M) * 2;
 
@@ -259,10 +379,24 @@ function drawHUD() {
   ctx.beginPath();
   ctx.roundRect(mx + 76, 23, (mw - 88) * frac, 16, 6);
   ctx.fill();
+  // the corn streak, once it is worth money
+  if (S.streak >= 2) pill(404, 56, 150, "STREAK", `${S.streak} · ×${streakMult()}`);
   ctx.fillStyle = "#ffffff";
   ctx.font = "12px system-ui, sans-serif";
   ctx.textAlign = "right";
   ctx.fillText(isMuted() ? "M: sound off" : "M: sound on", W - 16, H - 12);
+  // progress track along the bottom: how much farm is left, and the gate at the end of it
+  const px = 16, pw = W - 32, py = H - 32;
+  ctx.fillStyle = "rgba(23,19,14,0.5)";
+  ctx.beginPath();
+  ctx.roundRect(px, py, pw, 8, 4);
+  ctx.fill();
+  ctx.fillStyle = "#e8a33d";
+  ctx.beginPath();
+  ctx.roundRect(px, py, pw * Math.min(1, S.scroll / PX_PER_M / GOAL_M), 8, 4);
+  ctx.fill();
+  ctx.fillStyle = "#177245";
+  ctx.fillRect(px + pw - 4, py - 3, 4, 14);
 }
 
 function drawWorld() {
@@ -280,16 +414,61 @@ function drawWorld() {
     if (it.kind === "knife") knife(ctx, sx + 34, OBSTACLES.knife.flyY, t * 6 + it.wx);
     else OBSTACLES[it.kind].draw(ctx, sx + OBSTACLES[it.kind].w / 2, GROUND);
   }
-  // the farmer, closing in from the left
+  // the farmer, closing in from the left — with speed lines while he surges
   const farmerX = TURKEY_X - S.gap;
   if (farmerX > -70) farmer(ctx, farmerX, GROUND, S.scroll * 0.09);
+  if (S.surge > 0 && farmerX > -70) {
+    ctx.strokeStyle = "rgba(193,39,45,0.65)";
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 3; i++) {
+      const ly = GROUND - 26 - i * 17;
+      ctx.beginPath();
+      ctx.moveTo(farmerX - 18, ly);
+      ctx.lineTo(farmerX - 48 - (i % 2) * 12, ly);
+      ctx.stroke();
+    }
+  }
   // the turkey (blinking while invulnerable)
   const blink = S.invuln > 0 && Math.floor(t * 14) % 2 === 0;
   if (!blink) {
     const ducking = S.duckHeld && S.y >= GROUND;
     turkey(ctx, TURKEY_X, S.y, S.scroll * 0.085, ducking, S.jumps === 2 && S.y < GROUND);
   }
+  // particles: running dust, landing puffs, corn sparkles
+  for (const p of S.parts) {
+    const age = t - p.born;
+    if (age > p.life) continue;
+    ctx.globalAlpha = 1 - age / p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x + p.vx * age, p.y + p.vy * age + 150 * age * age, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // floating score text, rising and fading
+  ctx.textAlign = "center";
+  for (const p of S.popups) {
+    const age = t - p.born;
+    if (age > 0.9) continue;
+    ctx.globalAlpha = age < 0.6 ? 1 : 1 - (age - 0.6) / 0.3;
+    ctx.fillStyle = p.color;
+    ctx.font = "bold 16px system-ui, sans-serif";
+    ctx.fillText(p.text, p.x, p.y - age * 34);
+  }
+  ctx.globalAlpha = 1;
   drawHUD();
+  // the milestone banner, big and brief
+  if (S.banner && t < S.banner.until) {
+    ctx.globalAlpha = Math.min(1, (S.banner.until - t) / 0.4);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#b3402f";
+    ctx.font = "900 54px system-ui, sans-serif";
+    ctx.fillText(S.banner.text, W / 2, 152);
+    ctx.fillStyle = "#453f35";
+    ctx.font = "600 17px system-ui, sans-serif";
+    ctx.fillText(S.banner.sub, W / 2, 180);
+    ctx.globalAlpha = 1;
+  }
 }
 
 function panel(w, h) {
@@ -308,70 +487,90 @@ function drawTitle() {
   background(ctx, t * 30, t);
   turkey(ctx, 330, GROUND, t * 7, false, false);
   farmer(ctx, 130, GROUND, t * 7);
-  panel(620, 356);
+  panel(620, 396);
   ctx.fillStyle = "#b3402f";
   ctx.font = "900 64px system-ui, sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText("GOBBLE RUN", W / 2, 168);
+  ctx.fillText("GOBBLE RUN", W / 2, 156);
   ctx.fillStyle = "#453f35";
   ctx.font = "600 20px system-ui, sans-serif";
-  ctx.fillText("The Great Turkey Escape", W / 2, 200);
+  ctx.fillText("The Great Turkey Escape", W / 2, 188);
   ctx.font = "16px system-ui, sans-serif";
-  ctx.fillText("Thanksgiving is tomorrow. The farmer has a fork, a hot oven", W / 2, 244);
-  ctx.fillText("and 450 metres of farmyard. You have wings. Run.", W / 2, 268);
+  ctx.fillText("Thanksgiving is tomorrow. The farmer has a fork, a hot oven", W / 2, 230);
+  ctx.fillText("and 450 metres of farmyard. You have wings. Run.", W / 2, 254);
   ctx.fillStyle = "#17130e";
   ctx.font = "15px system-ui, sans-serif";
-  ctx.fillText("SPACE / ↑ — jump · jump again to flap · ↓ — duck the knives", W / 2, 308);
-  ctx.fillText("Eat corn to stay ahead. Reach the Freedom Forest gate to win.", W / 2, 332);
+  ctx.fillText("SPACE / ↑ — jump · jump again to flap · ↓ — duck the knives", W / 2, 290);
+  ctx.fillText("Chain corn for streak bonuses up to ×3 · skim obstacles for CLOSE! points", W / 2, 314);
+  ctx.fillText("Every 100 m the farmer surges. Reach the Freedom Forest gate to win.", W / 2, 338);
   ctx.fillStyle = "#c1272d";
   ctx.beginPath();
-  ctx.roundRect(W / 2 - 110, 356, 220, 48, 12);
+  ctx.roundRect(W / 2 - 110, 358, 220, 48, 12);
   ctx.fill();
   ctx.fillStyle = "#ffffff";
   ctx.font = "bold 19px system-ui, sans-serif";
-  ctx.fillText("START RUNNING", W / 2, 387);
+  ctx.fillText("START RUNNING", W / 2, 389);
   if (best > 0) {
     ctx.fillStyle = "#6f6a61";
     ctx.font = "14px system-ui, sans-serif";
-    ctx.fillText(`Best score so far: ${best}`, W / 2, 434);
+    ctx.fillText(`Best score so far: ${best}`, W / 2, 440);
   }
+}
+
+// One row of the end-screen breakdown: a small label, a bold value right-aligned to its column.
+function statRow(x, y, label, value, valueRight) {
+  ctx.fillStyle = "#8a8378";
+  ctx.font = "bold 12px system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText(label, x, y);
+  ctx.fillStyle = "#17130e";
+  ctx.font = "bold 18px system-ui, sans-serif";
+  ctx.textAlign = "right";
+  ctx.fillText(value, valueRight, y);
 }
 
 function drawOver() {
   drawWorld();
-  panel(560, 320);
+  panel(600, 380);
   ctx.textAlign = "center";
   if (overKind === "escaped") {
     ctx.fillStyle = "#177245";
     ctx.font = "900 52px system-ui, sans-serif";
-    ctx.fillText("ESCAPED!", W / 2, 196);
+    ctx.fillText("ESCAPED!", W / 2, 150);
     ctx.fillStyle = "#453f35";
     ctx.font = "17px system-ui, sans-serif";
-    ctx.fillText("You made it to the Freedom Forest. No dinner table for you —", W / 2, 234);
-    ctx.fillText("the farmer is having lentils this year.", W / 2, 258);
+    ctx.fillText("You made it to the Freedom Forest. No dinner table for you —", W / 2, 188);
+    ctx.fillText("the farmer is having lentils this year.", W / 2, 212);
   } else {
     ctx.fillStyle = "#b3402f";
     ctx.font = "900 52px system-ui, sans-serif";
-    ctx.fillText("CAUGHT!", W / 2, 196);
+    ctx.fillText("CAUGHT!", W / 2, 150);
     ctx.fillStyle = "#453f35";
     ctx.font = "17px system-ui, sans-serif";
     ctx.fillText(S.hearts <= 0 ? "Three bumps too many — the farmer finally got his hands on you."
-      : "The farmer closed the gap and grabbed you by the tail feathers.", W / 2, 234);
-    ctx.fillText("The oven is already warm. It was a good run.", W / 2, 258);
+      : "The farmer closed the gap and grabbed you by the tail feathers.", W / 2, 188);
+    ctx.fillText("The oven is already warm. It was a good run.", W / 2, 212);
   }
-  ctx.fillStyle = "#17130e";
-  ctx.font = "bold 18px system-ui, sans-serif";
-  ctx.fillText(`Score ${Math.floor(S.score)} · Distance ${Math.floor(S.scroll / PX_PER_M)} m · Corn ${S.corn} · Dodged ${S.dodged}`, W / 2, 300);
+  // the run, itemised: what was scored, how it was scored, and the grade it earned
+  const lx = W / 2 - 252, lv = W / 2 - 28, rx = W / 2 + 36, rv = W / 2 + 252;
+  statRow(lx, 252, "SCORE", String(Math.floor(S.score)), lv);
+  statRow(rx, 252, "GRADE", grade(), rv);
+  statRow(lx, 284, "DISTANCE", `${Math.floor(S.scroll / PX_PER_M)} m`, lv);
+  statRow(rx, 284, "CORN", `${S.corn} · best streak ${S.bestStreak}`, rv);
+  statRow(lx, 316, "DODGED", String(S.dodged), lv);
+  statRow(rx, 316, "CLOSE CALLS", String(S.nearMiss), rv);
   ctx.fillStyle = "#c1272d";
   ctx.beginPath();
-  ctx.roundRect(W / 2 - 100, 326, 200, 46, 12);
+  ctx.roundRect(W / 2 - 100, 336, 200, 46, 12);
   ctx.fill();
   ctx.fillStyle = "#ffffff";
   ctx.font = "bold 18px system-ui, sans-serif";
-  ctx.fillText("RUN AGAIN", W / 2, 356);
+  ctx.textAlign = "center";
+  ctx.fillText("RUN AGAIN", W / 2, 366);
   ctx.fillStyle = "#6f6a61";
   ctx.font = "13px system-ui, sans-serif";
-  ctx.fillText("Click or press Enter", W / 2, 396);
+  ctx.fillText(best > Math.floor(S.score) ? `Click or press Enter · Best score so far: ${best}` : "Click or press Enter", W / 2, 406);
+  ctx.textAlign = "left";
 }
 
 function draw() {
@@ -414,7 +613,11 @@ window.__turkey = {
   start: startRun,
   jump,
   setDuck(b) { S.duckHeld = b; },
-  state: () => ({ screen, score: Math.floor(S.score), distM: Math.floor(S.scroll / PX_PER_M), hearts: S.hearts, gap: Math.round(S.gap) }),
+  state: () => ({
+    screen, score: Math.floor(S.score), distM: Math.floor(S.scroll / PX_PER_M), hearts: S.hearts, gap: Math.round(S.gap),
+    corn: S.corn, streak: S.streak, bestStreak: S.bestStreak, nearMiss: S.nearMiss, dodged: S.dodged,
+    milestone: S.milestone, surge: S.surge > 0, grade: screen === "over" ? grade() : null,
+  }),
   debug: () => ({
     screen,
     y: S.y,

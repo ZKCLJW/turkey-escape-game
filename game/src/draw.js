@@ -169,6 +169,28 @@ export function hay(ctx, x, y) {
   ctx.restore();
 }
 
+// --- A haystack: three bales roped into a tower, the tall jump. Feet at (x, y).
+export function haystack(ctx, x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  const bale = (cx, cy, rx, ry) => {
+    ellipse(ctx, cx, cy, rx, ry, "#d9a441");
+    ellipse(ctx, cx, cy, rx * 0.7, ry * 0.62, "#e7ba54");
+    ellipse(ctx, cx, cy, rx * 0.4, ry * 0.36, "#f0cd77");
+  };
+  bale(0, -15, 29, 15);
+  bale(-2, -43, 25, 14);
+  bale(0, -68, 18, 11);
+  // rope bands holding the stack together
+  ctx.strokeStyle = "#b9822e";
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-14, -79); ctx.lineTo(-12, -2);
+  ctx.moveTo(14, -79); ctx.lineTo(12, -2);
+  ctx.stroke();
+  ctx.restore();
+}
+
 // --- A fence section to hop: two posts and two rails. Feet at (x, y).
 export function fence(ctx, x, y) {
   ctx.save();
