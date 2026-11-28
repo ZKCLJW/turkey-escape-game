@@ -2,9 +2,11 @@
 // A one-button-and-duck runner: you are the turkey, it is the day before Thanksgiving, and the farmer
 // is right behind you with a fork. Jump the ovens, hay bales, fences and haystack towers, duck the
 // flying carving knives, and reach the Freedom Forest gate at 450 m. The run keeps speeding up,
-// obstacles start arriving in pairs, and every 100 m the farmer surges. Corn is worth more in a
-// streak (eat several in a row for ×2 and ×3), and clearing an obstacle by a whisker pays a
-// CLOSE! bonus — so the bravest line is also the best-paid one.
+// obstacles start arriving in pairs, knives start arriving in pairs too, a double-width long oven
+// joins late, and every 100 m the farmer surges. Corn is worth more in a streak (eat several in a
+// row for ×2 and ×3), a rare golden cob rides high on some jump arcs for +100, every clean 50 m
+// stretch pays +60, and clearing an obstacle by a whisker pays a CLOSE! bonus — so the bravest,
+// tidiest line is also the best-paid one.
 //
 //   Space / ↑ / W or click — jump, again in mid-air to flap (double jump)
 //   ↓ / S (hold) — duck under knives, or dive faster when airborne
@@ -13,7 +15,7 @@
 // The world is plain canvas and code-drawn sprites (draw.js) with synthesized sound (audio.js):
 // no images, no audio files, no network.
 
-import { GROUND, H, W, background, corn as drawCorn, farmer, fence, gate, hay, haystack, knife, oven, turkey } from "./draw.js";
+import { GROUND, H, W, background, corn as drawCorn, farmer, fence, gate, goldenCorn, hay, haystack, knife, longOven, oven, turkey } from "./draw.js";
 import { isMuted, sfx, toggleMute } from "./audio.js";
 
 const GOAL_M = 450; // metres to the Freedom Forest gate
@@ -56,6 +58,10 @@ function reset(seed) {
   S.hearts = 3;
   S.gap = 300; // pixels between the farmer and the turkey
   S.corn = 0;
+  S.golden = 0; // golden cobs eaten
+  S.clean = 0; // clean-stretch bonuses earned
+  S.nextCleanAt = 50 * PX_PER_M; // world x where the next clean 50 m bonus pays
+  S.squash = 0; // seconds of landing squash left
   S.streak = 0; // corn eaten since the last bump — the multiplier climbs with it
   S.bestStreak = 0;
   S.nearMiss = 0; // obstacles cleared by a whisker
@@ -78,6 +84,7 @@ reset(20261127);
 
 const OBSTACLES = {
   oven: { w: 60, h: 56, draw: oven },
+  longoven: { w: 104, h: 56, draw: longOven }, // the wide one: two stoves bolted together
   hay: { w: 60, h: 34, draw: hay },
   fence: { w: 56, h: 40, draw: fence },
   stack: { w: 58, h: 78, draw: haystack }, // the tall one: a committed jump, or jump + flap
@@ -85,13 +92,16 @@ const OBSTACLES = {
 };
 
 // Corn placement for one obstacle: an arc over a jumpable obstacle, a low row after a knife,
-// or now and then a low row on open ground.
+// or now and then a low row on open ground. Now and then the arc's apex cob is a golden one,
+// riding higher than the rest: only a full, committed jump reaches it, and it pays +100.
 function placeCorn(kind, wx) {
   const rng = S.rng;
   if (kind !== "knife" && rng() < 0.55) {
     const mid = wx + OBSTACLES[kind].w / 2;
+    const goldenApex = rng() < 0.25;
     for (let i = -1; i <= 1; i++) {
-      S.pickups.push({ wx: mid + i * 38, y: GROUND - 96 - (i === 0 ? 26 : 0), taken: false });
+      if (i === 0 && goldenApex) S.pickups.push({ wx: mid, y: GROUND - 140, taken: false, golden: true });
+      else S.pickups.push({ wx: mid + i * 38, y: GROUND - 96 - (i === 0 ? 26 : 0), taken: false });
     }
   } else if (kind === "knife" && rng() < 0.6) {
     for (let i = 0; i < 4; i++) S.pickups.push({ wx: wx + 90 + i * 38, y: GROUND - 34, taken: false });
@@ -104,25 +114,36 @@ function spawn() {
   const rng = S.rng;
   const distM = S.scroll / PX_PER_M;
   const roll = rng();
-  // The mix hardens as the run goes on: haystacks join after 60 m, and pairs after 110 m.
-  const kind = roll < 0.27 ? "oven"
-    : roll < 0.50 ? "hay"
-    : roll < 0.68 ? "fence"
-    : roll < 0.80 && distM > 60 ? "stack"
-    : "knife";
+  // The mix hardens as the run goes on: haystacks join after 60 m, jumpable pairs after 110 m,
+  // knife pairs after 200 m and the long double oven after 250 m.
+  let kind;
+  if (roll < 0.27) kind = "oven";
+  else if (roll < 0.50) kind = "hay";
+  else if (roll < 0.68) kind = "fence";
+  else if (roll < 0.80) kind = distM > 60 ? "stack" : "knife";
+  else if (roll < 0.88) kind = distM > 250 ? "longoven" : "knife";
+  else kind = "knife";
   const wx = S.nextSpawn;
   S.items.push({ wx, kind, passed: false, hit: false });
-  placeCorn(kind, wx);
   let advance = OBSTACLES[kind].w;
-  // A pair: a second jumpable obstacle close behind the first — land in the gap and go again,
-  // or flap straight over both.
-  if (kind !== "knife" && distM > 110 && rng() < 0.34) {
+  let cornAt = wx; // where this spawn's corn is anchored
+  if (kind === "knife" && distM > 200 && rng() < 0.4) {
+    // A knife pair: a second blade close behind the first — stay low for both. The reward
+    // row trails the second blade, so the corn waits until you are safely past the pair.
+    const wx2 = wx + 300 + rng() * 60;
+    S.items.push({ wx: wx2, kind: "knife", passed: false, hit: false });
+    advance = wx2 + OBSTACLES.knife.w - wx;
+    cornAt = wx2;
+  } else if (kind !== "knife" && distM > 110 && rng() < 0.34) {
+    // A pair: a second jumpable obstacle close behind the first — land in the gap and go again,
+    // or flap straight over both.
     const kind2 = ["oven", "hay", "fence"][Math.floor(rng() * 3)];
     const wx2 = wx + OBSTACLES[kind].w + 240 + rng() * 70;
     S.items.push({ wx: wx2, kind: kind2, passed: false, hit: false });
     placeCorn(kind2, wx2);
     advance = wx2 + OBSTACLES[kind2].w - wx;
   }
+  placeCorn(kind, cornAt);
   // The breathing room between obstacles shrinks the further the run gets.
   const tight = Math.min(200, distM * 0.55);
   S.nextSpawn = wx + advance + 380 - tight + rng() * 240;
@@ -156,6 +177,7 @@ function hit() {
   S.hearts -= 1;
   S.gap -= 85;
   S.streak = 0; // a bump breaks the corn streak
+  S.nextCleanAt = S.scroll + 50 * PX_PER_M; // ... and restarts the clean stretch
   S.invuln = 1.1;
   S.slow = 0.8;
   popup(TURKEY_X + 6, S.y - 92, "OUCH!", "#c1272d");
@@ -166,8 +188,9 @@ function hit() {
 // The letter the run earns: an escape is graded on score, a capture on how far the turkey got.
 function grade() {
   if (overKind === "escaped") {
-    // Calibrated on autopilot escapes: a clean full run with a long corn streak lands near 5,500.
-    return S.score >= 5200 ? "S" : S.score >= 4400 ? "A" : S.score >= 3400 ? "B" : S.score >= 2400 ? "C" : "D";
+    // Calibrated on autopilot escapes: a strong full run lands near 7,250 (one bump) to 8,060
+    // (flawless) — the clean-stretch and golden-corn bonuses raised the ceiling from v2's 5,500.
+    return S.score >= 6800 ? "S" : S.score >= 5800 ? "A" : S.score >= 4500 ? "B" : S.score >= 3200 ? "C" : "D";
   }
   const d = S.scroll / PX_PER_M;
   return d >= 380 ? "A" : d >= 300 ? "B" : d >= 200 ? "C" : d >= 100 ? "D" : "E";
@@ -217,6 +240,17 @@ function step(dt) {
     sfx.milestone();
   }
   S.surge = Math.max(0, S.surge - dt);
+  S.squash = Math.max(0, S.squash - dt);
+
+  // Every clean 50 m — no bump since the last one paid — is worth +60: the scoreboard rewards
+  // the tidy runner, not just the fast one.
+  if (S.scroll >= S.nextCleanAt) {
+    S.clean += 1;
+    S.score += 60;
+    S.nextCleanAt += 50 * PX_PER_M;
+    popup(TURKEY_X + 10, S.y - 112, "CLEAN +60", "#177245");
+    sfx.clean();
+  }
 
   // Turkey vertical physics, with a puff of dust on landing.
   const wasAir = S.y < GROUND;
@@ -226,6 +260,7 @@ function step(dt) {
     if (S.y >= GROUND) {
       S.y = GROUND; S.vy = 0; S.jumps = 0;
       if (wasAir) {
+        S.squash = 0.13; // a brief squash on touchdown
         for (let i = 0; i < 4; i++) {
           S.parts.push({ x: TURKEY_X - 14 + i * 9, y: GROUND - 2, vx: -30 - S.rng() * 50, vy: -16 - S.rng() * 26, born: t, life: 0.35, color: "rgba(160,125,70,0.8)", r: 3 });
         }
@@ -290,7 +325,8 @@ function step(dt) {
   }
   S.items = S.items.filter((it) => it.wx - S.scroll > -160);
 
-  // Corn pickups: each one extends the streak, and the streak sets the price.
+  // Corn pickups: each one extends the streak, and the streak sets the price. A golden cob
+  // pays a flat +100 and buys back more of the lead, but it still counts toward the streak.
   for (const p of S.pickups) {
     if (p.taken) continue;
     const dx = p.wx - turkeyWX;
@@ -300,12 +336,22 @@ function step(dt) {
       S.corn += 1;
       S.streak += 1;
       S.bestStreak = Math.max(S.bestStreak, S.streak);
-      const pts = 25 * streakMult();
-      S.score += pts;
-      S.gap = Math.min(330, S.gap + 22);
-      popup(p.wx - S.scroll, p.y - 28, streakMult() > 1 ? `+${pts} ×${streakMult()}` : `+${pts}`, "#a8740a");
-      burst(p.wx - S.scroll, p.y);
-      sfx.corn(S.streak);
+      if (p.golden) {
+        S.golden += 1;
+        S.score += 100;
+        S.gap = Math.min(330, S.gap + 30);
+        popup(p.wx - S.scroll, p.y - 30, "GOLDEN +100", "#b8860b");
+        burst(p.wx - S.scroll, p.y);
+        burst(p.wx - S.scroll, p.y);
+        sfx.golden();
+      } else {
+        const pts = 25 * streakMult();
+        S.score += pts;
+        S.gap = Math.min(330, S.gap + 22);
+        popup(p.wx - S.scroll, p.y - 28, streakMult() > 1 ? `+${pts} ×${streakMult()}` : `+${pts}`, "#a8740a");
+        burst(p.wx - S.scroll, p.y);
+        sfx.corn(S.streak);
+      }
     }
   }
   S.pickups = S.pickups.filter((p) => !p.taken && p.wx - S.scroll > -80);
@@ -406,7 +452,10 @@ function drawWorld() {
   if (gateX < W + 40 && gateX > -220) gate(ctx, gateX);
   for (const p of S.pickups) {
     const sx = p.wx - S.scroll;
-    if (sx > -40 && sx < W + 40) drawCorn(ctx, sx, p.y, t + p.wx * 0.01);
+    if (sx > -40 && sx < W + 40) {
+      if (p.golden) goldenCorn(ctx, sx, p.y, t + p.wx * 0.01);
+      else drawCorn(ctx, sx, p.y, t + p.wx * 0.01);
+    }
   }
   for (const it of S.items) {
     const sx = it.wx - S.scroll;
@@ -428,11 +477,23 @@ function drawWorld() {
       ctx.stroke();
     }
   }
-  // the turkey (blinking while invulnerable)
+  // speed streaks behind the turkey once the run is truly motoring
+  if (screen === "play" && S.speed > 390) {
+    ctx.strokeStyle = "rgba(255,255,255,0.5)";
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      const ly = GROUND - 18 - i * 22 - ((t * 7 + i * 13) % 5);
+      ctx.beginPath();
+      ctx.moveTo(TURKEY_X - 52, ly);
+      ctx.lineTo(TURKEY_X - 52 - (26 + ((i * 37) % 30)), ly);
+      ctx.stroke();
+    }
+  }
+  // the turkey (blinking while invulnerable, squashing briefly on landing)
   const blink = S.invuln > 0 && Math.floor(t * 14) % 2 === 0;
   if (!blink) {
     const ducking = S.duckHeld && S.y >= GROUND;
-    turkey(ctx, TURKEY_X, S.y, S.scroll * 0.085, ducking, S.jumps === 2 && S.y < GROUND);
+    turkey(ctx, TURKEY_X, S.y, S.scroll * 0.085, ducking, S.jumps === 2 && S.y < GROUND, 1 - 0.18 * (S.squash / 0.13));
   }
   // particles: running dust, landing puffs, corn sparkles
   for (const p of S.parts) {
@@ -456,6 +517,15 @@ function drawWorld() {
     ctx.fillText(p.text, p.x, p.y - age * 34);
   }
   ctx.globalAlpha = 1;
+  // the farmer is close enough to grab: the edges of the world close in, pulsing red
+  if (screen === "play" && S.gap < 105) {
+    const a = ((105 - S.gap) / 105) * (0.20 + 0.07 * Math.sin(t * 9));
+    ctx.fillStyle = `rgba(193,39,45,${a.toFixed(3)})`;
+    ctx.fillRect(0, 0, W, 22);
+    ctx.fillRect(0, H - 22, W, 22);
+    ctx.fillRect(0, 0, 22, H);
+    ctx.fillRect(W - 22, 0, 22, H);
+  }
   drawHUD();
   // the milestone banner, big and brief
   if (S.banner && t < S.banner.until) {
@@ -501,8 +571,8 @@ function drawTitle() {
   ctx.fillStyle = "#17130e";
   ctx.font = "15px system-ui, sans-serif";
   ctx.fillText("SPACE / ↑ — jump · jump again to flap · ↓ — duck the knives", W / 2, 290);
-  ctx.fillText("Chain corn for streak bonuses up to ×3 · skim obstacles for CLOSE! points", W / 2, 314);
-  ctx.fillText("Every 100 m the farmer surges. Reach the Freedom Forest gate to win.", W / 2, 338);
+  ctx.fillText("Chain corn for streak bonuses up to ×3 · golden corn pays +100", W / 2, 314);
+  ctx.fillText("Clean 50 m stretches pay +60. Every 100 m the farmer surges.", W / 2, 338);
   ctx.fillStyle = "#c1272d";
   ctx.beginPath();
   ctx.roundRect(W / 2 - 110, 358, 220, 48, 12);
@@ -531,45 +601,47 @@ function statRow(x, y, label, value, valueRight) {
 
 function drawOver() {
   drawWorld();
-  panel(600, 380);
+  panel(600, 400);
   ctx.textAlign = "center";
   if (overKind === "escaped") {
     ctx.fillStyle = "#177245";
     ctx.font = "900 52px system-ui, sans-serif";
-    ctx.fillText("ESCAPED!", W / 2, 150);
+    ctx.fillText("ESCAPED!", W / 2, 148);
     ctx.fillStyle = "#453f35";
     ctx.font = "17px system-ui, sans-serif";
-    ctx.fillText("You made it to the Freedom Forest. No dinner table for you —", W / 2, 188);
-    ctx.fillText("the farmer is having lentils this year.", W / 2, 212);
+    ctx.fillText("You made it to the Freedom Forest. No dinner table for you —", W / 2, 184);
+    ctx.fillText("the farmer is having lentils this year.", W / 2, 208);
   } else {
     ctx.fillStyle = "#b3402f";
     ctx.font = "900 52px system-ui, sans-serif";
-    ctx.fillText("CAUGHT!", W / 2, 150);
+    ctx.fillText("CAUGHT!", W / 2, 148);
     ctx.fillStyle = "#453f35";
     ctx.font = "17px system-ui, sans-serif";
     ctx.fillText(S.hearts <= 0 ? "Three bumps too many — the farmer finally got his hands on you."
-      : "The farmer closed the gap and grabbed you by the tail feathers.", W / 2, 188);
-    ctx.fillText("The oven is already warm. It was a good run.", W / 2, 212);
+      : "The farmer closed the gap and grabbed you by the tail feathers.", W / 2, 184);
+    ctx.fillText("The oven is already warm. It was a good run.", W / 2, 208);
   }
   // the run, itemised: what was scored, how it was scored, and the grade it earned
   const lx = W / 2 - 252, lv = W / 2 - 28, rx = W / 2 + 36, rv = W / 2 + 252;
-  statRow(lx, 252, "SCORE", String(Math.floor(S.score)), lv);
-  statRow(rx, 252, "GRADE", grade(), rv);
-  statRow(lx, 284, "DISTANCE", `${Math.floor(S.scroll / PX_PER_M)} m`, lv);
-  statRow(rx, 284, "CORN", `${S.corn} · best streak ${S.bestStreak}`, rv);
-  statRow(lx, 316, "DODGED", String(S.dodged), lv);
-  statRow(rx, 316, "CLOSE CALLS", String(S.nearMiss), rv);
+  statRow(lx, 244, "SCORE", String(Math.floor(S.score)), lv);
+  statRow(rx, 244, "GRADE", grade(), rv);
+  statRow(lx, 274, "DISTANCE", `${Math.floor(S.scroll / PX_PER_M)} m`, lv);
+  statRow(rx, 274, "CORN", `${S.corn} · best streak ${S.bestStreak}`, rv);
+  statRow(lx, 304, "DODGED", String(S.dodged), lv);
+  statRow(rx, 304, "CLOSE CALLS", String(S.nearMiss), rv);
+  statRow(lx, 334, "GOLDEN CORN", String(S.golden), lv);
+  statRow(rx, 334, "CLEAN BONUSES", `${S.clean} · +${S.clean * 60}`, rv);
   ctx.fillStyle = "#c1272d";
   ctx.beginPath();
-  ctx.roundRect(W / 2 - 100, 336, 200, 46, 12);
+  ctx.roundRect(W / 2 - 100, 356, 200, 44, 12);
   ctx.fill();
   ctx.fillStyle = "#ffffff";
   ctx.font = "bold 18px system-ui, sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText("RUN AGAIN", W / 2, 366);
+  ctx.fillText("RUN AGAIN", W / 2, 384);
   ctx.fillStyle = "#6f6a61";
   ctx.font = "13px system-ui, sans-serif";
-  ctx.fillText(best > Math.floor(S.score) ? `Click or press Enter · Best score so far: ${best}` : "Click or press Enter", W / 2, 406);
+  ctx.fillText(best > Math.floor(S.score) ? `Click or press Enter · Best score so far: ${best}` : "Click or press Enter", W / 2, 428);
   ctx.textAlign = "left";
 }
 
@@ -615,7 +687,7 @@ window.__turkey = {
   setDuck(b) { S.duckHeld = b; },
   state: () => ({
     screen, score: Math.floor(S.score), distM: Math.floor(S.scroll / PX_PER_M), hearts: S.hearts, gap: Math.round(S.gap),
-    corn: S.corn, streak: S.streak, bestStreak: S.bestStreak, nearMiss: S.nearMiss, dodged: S.dodged,
+    corn: S.corn, golden: S.golden, clean: S.clean, streak: S.streak, bestStreak: S.bestStreak, nearMiss: S.nearMiss, dodged: S.dodged,
     milestone: S.milestone, surge: S.surge > 0, grade: screen === "over" ? grade() : null,
   }),
   debug: () => ({

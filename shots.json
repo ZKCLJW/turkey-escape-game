@@ -1,6 +1,1 @@
-[
-  { "file": "1-title.jpg", "path": "title screen", "viewport": { "width": 1280, "height": 720 } },
-  { "file": "2-play.jpg", "path": "a run just started: turkey, hay bale, corn, full HUD", "viewport": { "width": 1280, "height": 720 } },
-  { "file": "3-chase.jpg", "path": "mid-run: the turkey jumps an oven under a corn arc, one heart lost", "viewport": { "width": 1280, "height": 720 } },
-  { "file": "4-end.jpg", "path": "caught end screen with the run's stats and restart", "viewport": { "width": 1280, "height": 720 } }
-]
+[{"file":"1-title.jpg","path":"title screen","viewport":{"height":720,"width":1280}},{"file":"2-play.jpg","path":"early run: the turkey ducks a carving knife for a CLOSE! bonus, corn streak at x2, full HUD","viewport":{"height":720,"width":1280}},{"file":"3-chase.jpg","path":"mid-run: the turkey clears a haystack tower as a CLEAN +60 bonus lands, streak x3","viewport":{"height":720,"width":1280}},{"file":"4-end.jpg","path":"escaped end screen, grade S, with the full breakdown: golden corn and clean bonuses itemised","viewport":{"height":720,"width":1280}}]

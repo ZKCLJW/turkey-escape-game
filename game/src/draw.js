@@ -23,12 +23,13 @@ function circle(ctx, x, y, r, color) {
 }
 
 // --- The turkey: round brown body, fanned tail, red wattle, running legs. `run` is the run-cycle phase,
-// `duck` squashes it low, `flap` spreads its wings (the double jump). Drawn facing right, feet at (x, y).
-export function turkey(ctx, x, y, run, duck, flap) {
-  const squash = duck ? 0.62 : 1;
+// `duck` squashes it low, `flap` spreads its wings (the double jump), and `squash` (1 = normal) is the
+// landing squash-and-stretch: below 1 for a few frames after touchdown. Drawn facing right, feet at (x, y).
+export function turkey(ctx, x, y, run, duck, flap, squash = 1) {
+  const sy = duck ? 0.62 : squash;
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(1, squash);
+  ctx.scale(1 + (1 - sy) * 0.55, sy);
   // tail feathers, fanned behind
   const feathers = ["#b3541e", "#d97706", "#92400e", "#ea580c", "#b45309"];
   for (let i = 0; i < 5; i++) {
@@ -137,6 +138,33 @@ export function oven(ctx, x, y) {
   ctx.restore();
 }
 
+// --- The long oven: two stoves bolted together, twice the fire to clear — a jump plus a flap, or a
+// perfectly timed full jump. Feet at (x, y), spanning 104 px.
+export function longOven(ctx, x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  rect(ctx, -52, -56, 104, 56, "#26262b");
+  rect(ctx, -52, -56, 104, 8, "#3a3a41");
+  rect(ctx, 36, -78, 8, 24, "#3a3a41");
+  // two fire windows
+  for (const cx of [-26, 26]) {
+    rect(ctx, cx - 18, -42, 36, 26, "#7c2d12");
+    ctx.fillStyle = "#f97316";
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, -16); ctx.quadraticCurveTo(cx - 8, -32, cx - 2, -18); ctx.quadraticCurveTo(cx + 2, -30, cx + 6, -18);
+    ctx.quadraticCurveTo(cx + 10, -28, cx + 13, -16); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath();
+    ctx.moveTo(cx - 6, -16); ctx.quadraticCurveTo(cx - 2, -25, cx + 2, -17); ctx.quadraticCurveTo(cx + 6, -24, cx + 8, -16); ctx.closePath(); ctx.fill();
+  }
+  // a seam down the middle and a row of dials
+  rect(ctx, -1, -56, 2, 56, "#17171a");
+  circle(ctx, -14, -51, 3, "#d1d5db");
+  circle(ctx, 0, -51, 3, "#d1d5db");
+  circle(ctx, 14, -51, 3, "#d1d5db");
+  ctx.restore();
+}
+
 // --- The carving knife, flying point-first at head height. Nose at (x, y), pointing left (it flies at you).
 export function knife(ctx, x, y, spin) {
   ctx.save();
@@ -222,6 +250,40 @@ export function corn(ctx, x, y, t) {
   ctx.moveTo(6, 8); ctx.quadraticCurveTo(14, 20, 4, 16); ctx.quadraticCurveTo(2, 10, 1, 6);
   ctx.closePath(); ctx.fill();
   ctx.restore();
+}
+
+// --- A golden corn cob: the rare one, riding high on a jump arc — bigger, glowing, worth +100.
+// Centre at (x, y), bobbing and pulsing.
+export function goldenCorn(ctx, x, y, t) {
+  ctx.save();
+  ctx.translate(x, y + Math.sin(t * 3) * 3);
+  // halo
+  circle(ctx, 0, 0, 25 + Math.sin(t * 5) * 3, "rgba(255,217,59,0.20)");
+  circle(ctx, 0, 0, 17 + Math.sin(t * 5) * 2, "rgba(255,217,59,0.25)");
+  ctx.rotate(0.5);
+  ellipse(ctx, 0, 0, 10, 21, "#ffd93b");
+  ctx.strokeStyle = "#d9a41e";
+  ctx.lineWidth = 1.2;
+  for (let i = -13; i <= 13; i += 6.5) {
+    ctx.beginPath(); ctx.moveTo(-8, i); ctx.lineTo(8, i); ctx.stroke();
+  }
+  // husk
+  ctx.fillStyle = "#6fbf57";
+  ctx.beginPath();
+  ctx.moveTo(-8, 10); ctx.quadraticCurveTo(-18, 26, -5, 21); ctx.quadraticCurveTo(-3, 13, -1, 8);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(8, 10); ctx.quadraticCurveTo(18, 26, 5, 21); ctx.quadraticCurveTo(3, 13, 1, 8);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+  // sparkles
+  ctx.fillStyle = "#fff3b0";
+  for (let i = 0; i < 3; i++) {
+    const a = t * 2.4 + (i * Math.PI * 2) / 3;
+    const sx = x + Math.cos(a) * 24, sy = y + Math.sin(a) * 18;
+    ctx.fillRect(sx - 1, sy - 4, 2, 8);
+    ctx.fillRect(sx - 4, sy - 1, 8, 2);
+  }
 }
 
 // --- The background: autumn sky, sun, clouds, a barn and silo, a tree line, fence posts and the field.
